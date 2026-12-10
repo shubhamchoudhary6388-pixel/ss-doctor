@@ -1,0 +1,6 @@
+{
+  "name": "Screenshot Doctor",
+  "description": "Privacy-first online screenshot editor. Upload, annotate, blur sensitive info, crop, add text, and download directly in your browser.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
