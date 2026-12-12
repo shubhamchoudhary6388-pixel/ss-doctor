@@ -22,9 +22,9 @@ export function ConfirmModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-4 backdrop-blur-xs"
     >
-      <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+      <div className="w-full max-w-md max-h-[90vh] max-h-[90dvh] overflow-y-auto overscroll-contain rounded-2xl sm:rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
         <h2 id="confirm-modal-title" className="font-display text-lg font-bold text-slate-900 dark:text-white">
           {title}
         </h2>

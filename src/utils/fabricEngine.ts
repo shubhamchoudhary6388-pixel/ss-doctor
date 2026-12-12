@@ -16,6 +16,7 @@ import {
 import type {
   CropRect,
   ExportOptions,
+  PathSettings,
   SelectedObjectInfo,
   SensitiveRegion,
   ShapeSettings,
@@ -29,6 +30,7 @@ import {
   clampCropRect,
   computeArrowHeadPoints,
 } from './canvasMath';
+import { colorStringToHex } from './colorUtils';
 
 export const CUSTOM_SERIALIZE_PROPS = [
   'sdId',
@@ -63,12 +65,30 @@ export function nextObjectId(prefix: string = 'obj'): string {
   return `${prefix}_${Date.now()}_${idCounter}`;
 }
 
+export function applyTouchControlDefaults(obj: FabricObject): FabricObject {
+  const isText = obj instanceof Textbox || obj instanceof IText;
+  obj.set({
+    cornerSize: 14,
+    touchCornerSize: 32,
+    padding: isText ? 12 : 10,
+    transparentCorners: false,
+    cornerColor: '#ffffff',
+    cornerStrokeColor: '#2563eb',
+    borderColor: '#2563eb',
+    cornerStyle: 'circle',
+    borderScaleFactor: 2,
+    lockScalingFlip: true,
+  });
+  return obj;
+}
+
 export function createFabricCanvas(el: HTMLCanvasElement, width: number, height: number): Canvas {
   const canvas = new Canvas(el, {
     width,
     height,
     preserveObjectStacking: true,
     selection: true,
+    targetFindTolerance: 16,
     backgroundColor: '#ffffff',
   });
   return canvas;
@@ -170,6 +190,12 @@ export async function restoreCanvasSnapshot(
     const ext = obj as ExtendedFabricObject;
     if (ext.sdIsCropOverlay) {
       canvas.remove(obj);
+      return;
+    }
+    applyTouchControlDefaults(obj);
+    if (ext.sdKind === 'blur' || ext.sdKind === 'pixelate') {
+      obj.set({ lockRotation: true, hasRotatingPoint: false });
+      obj.setControlsVisibility({ mtr: false });
     }
   });
   canvas.discardActiveObject();
@@ -197,14 +223,16 @@ export function extractSelectedObjectInfo(canvas: Canvas | null): SelectedObject
 
   if (active instanceof Textbox || active instanceof IText || active.sdKind === 'text') {
     const tb = active as Textbox;
+    const rawFill = typeof tb.fill === 'string' ? tb.fill : '#0f172a';
+    const rawBg = typeof tb.backgroundColor === 'string' ? tb.backgroundColor : '';
     const textSettings: TextSettings = {
       fontFamily: tb.fontFamily || 'DM Sans',
       fontSize: Math.round(tb.fontSize || 24),
       fontWeight: tb.fontWeight === 'bold' || Number(tb.fontWeight) >= 600 ? 'bold' : 'normal',
       fontStyle: tb.fontStyle === 'italic' ? 'italic' : 'normal',
       underline: Boolean(tb.underline),
-      fill: typeof tb.fill === 'string' ? tb.fill : '#0f172a',
-      backgroundColor: tb.backgroundColor || '',
+      fill: colorStringToHex(rawFill, '#0F172A'),
+      backgroundColor: rawBg ? colorStringToHex(rawBg, '#FFFFFF') : '',
       textAlign: (tb.textAlign as TextSettings['textAlign']) || 'left',
       charSpacing: Math.round(tb.charSpacing || 0),
       lineHeight: Number((tb.lineHeight || 1.2).toFixed(2)),
@@ -236,6 +264,15 @@ export function extractSelectedObjectInfo(canvas: Canvas | null): SelectedObject
       kind: 'pixelate',
       id: active.sdId,
       pixelBlockSize: active.sdBlockSize ?? 14,
+      opacity: Number((active.opacity ?? 1).toFixed(2)),
+      angle: Math.round(active.angle || 0),
+    };
+  }
+
+  if (active.sdKind === 'image' || active.sdKind === 'sticker') {
+    return {
+      kind: 'image',
+      id: active.sdId,
       opacity: Number((active.opacity ?? 1).toFixed(2)),
       angle: Math.round(active.angle || 0),
     };
@@ -277,17 +314,28 @@ export function extractSelectedObjectInfo(canvas: Canvas | null): SelectedObject
     }
 
     const shapeSettings: ShapeSettings = {
-      fill,
+      fill: colorStringToHex(fill, '#2563EB'),
       fillTransparent,
-      stroke,
+      stroke: colorStringToHex(stroke, '#DC2626'),
       strokeWidth: Math.round(strokeWidth),
       opacity: Number((active.opacity ?? 1).toFixed(2)),
       cornerRadius: active instanceof Rect ? Math.round(active.rx || 0) : 0,
       angle: Math.round(active.angle || 0),
     };
 
+    const activeExt = active as ExtendedFabricObject;
+    const shapeType: SelectedObjectInfo['shapeType'] =
+      active instanceof Group || activeExt.sdKind === 'arrow'
+        ? 'arrow'
+        : active instanceof Line || activeExt.sdKind === 'line'
+          ? 'line'
+          : active instanceof Circle || activeExt.sdKind === 'circle'
+            ? 'circle'
+            : 'rect';
+
     return {
-      kind: active instanceof Rect ? 'rect' : 'shape',
+      kind: shapeType === 'rect' ? 'rect' : 'shape',
+      shapeType,
       id: (active as ExtendedFabricObject).sdId,
       shapeSettings,
       opacity: shapeSettings.opacity,
@@ -295,35 +343,53 @@ export function extractSelectedObjectInfo(canvas: Canvas | null): SelectedObject
     };
   }
 
-  if (active.sdKind === 'image' || active.sdKind === 'sticker') {
-    return {
-      kind: 'image',
-      id: active.sdId,
-      opacity: Number((active.opacity ?? 1).toFixed(2)),
-      angle: Math.round(active.angle || 0),
-    };
-  }
+  const rawPathStroke = typeof active.stroke === 'string' ? active.stroke : '#0F172A';
+  const pathOpacity = Number((active.opacity ?? 1).toFixed(2));
+  const pathSettings: PathSettings = {
+    color: colorStringToHex(rawPathStroke, '#0F172A'),
+    size: Math.max(1, Math.round(active.strokeWidth ?? 12)),
+    opacity: pathOpacity,
+    kind: active.sdKind === 'highlight' ? 'highlight' : 'brush',
+  };
 
   return {
     kind: 'path',
     id: active.sdId,
-    opacity: Number((active.opacity ?? 1).toFixed(2)),
+    pathSettings,
+    opacity: pathOpacity,
     angle: Math.round(active.angle || 0),
   };
+}
+
+export function normalizeTextScale(obj: FabricObject): boolean {
+  if (!(obj instanceof Textbox) && !(obj instanceof IText)) return false;
+  const sx = obj.scaleX ?? 1;
+  const sy = obj.scaleY ?? 1;
+  if (Math.abs(sx - 1) < 0.005 && Math.abs(sy - 1) < 0.005) return false;
+  const nextFontSize = clamp(Math.round((obj.fontSize || 24) * sy), 8, 240);
+  if (obj instanceof Textbox) {
+    const nextWidth = Math.max(48, Math.round((obj.width || 160) * sx));
+    obj.set({ fontSize: nextFontSize, width: nextWidth, scaleX: 1, scaleY: 1 });
+  } else {
+    obj.set({ fontSize: nextFontSize, scaleX: 1, scaleY: 1 });
+  }
+  obj.setCoords();
+  return true;
 }
 
 export function createTextObject(
   left: number,
   top: number,
   settings: TextSettings,
-  initialText: string = 'Double-click to edit',
+  initialText: string = 'New text',
+  width: number = 220,
 ): Textbox {
   const tb = new Textbox(initialText, {
     left,
     top,
     originX: 'left',
     originY: 'top',
-    width: 240,
+    width: Math.max(80, Math.round(width)),
     fontFamily: settings.fontFamily,
     fontSize: settings.fontSize,
     fontWeight: settings.fontWeight,
@@ -337,9 +403,11 @@ export function createTextObject(
     opacity: settings.opacity,
     angle: settings.angle,
     editable: true,
+    editingBorderColor: '#2563eb',
   });
   (tb as ExtendedFabricObject).sdId = nextObjectId('txt');
   (tb as ExtendedFabricObject).sdKind = 'text';
+  applyTouchControlDefaults(tb);
   return tb;
 }
 
@@ -365,6 +433,7 @@ export function createArrowGroup(
     stroke: color,
     strokeWidth,
     strokeLineCap: 'round',
+    strokeUniform: true,
     originX: 'center',
     originY: 'center',
   });
@@ -384,6 +453,7 @@ export function createArrowGroup(
   });
   (group as ExtendedFabricObject).sdId = nextObjectId('arr');
   (group as ExtendedFabricObject).sdKind = 'arrow';
+  applyTouchControlDefaults(group);
   return group;
 }
 
@@ -393,9 +463,13 @@ export function configureBrush(
   color: string,
   size: number,
   opacity: number,
+  smoothing: number = 3,
 ): void {
   const brush = new PencilBrush(canvas);
-  brush.width = size;
+  brush.width = Math.max(1, size);
+  brush.strokeLineCap = 'round';
+  brush.strokeLineJoin = 'round';
+  brush.decimate = clamp(smoothing, 0, 12);
 
   if (mode === 'highlight') {
     const rgba = hexToRgba(color, clamp(opacity, 0.1, 0.75));
@@ -480,8 +554,11 @@ export async function createRedactionPatch(
     top: clamped.top,
     originX: 'left',
     originY: 'top',
-    lockRotation: false,
+    lockRotation: true,
+    hasRotatingPoint: false,
   });
+  applyTouchControlDefaults(img);
+  img.setControlsVisibility({ mtr: false });
   const ext = img as ExtendedFabricObject;
   ext.sdId = nextObjectId(mode);
   ext.sdKind = mode;
@@ -565,6 +642,7 @@ export async function createStickerFromSvg(svg: string): Promise<FabricObject> {
   });
   (group as ExtendedFabricObject).sdId = nextObjectId('stk');
   (group as ExtendedFabricObject).sdKind = 'sticker';
+  applyTouchControlDefaults(group);
   return group;
 }
 

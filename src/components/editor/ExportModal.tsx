@@ -117,9 +117,9 @@ export function ExportModal({
       aria-modal="true"
       aria-labelledby="export-modal-title"
       data-testid="export-modal"
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/55 p-2 sm:p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/55 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:p-4 backdrop-blur-xs"
     >
-      <div className="w-full max-w-lg max-h-[92dvh] overflow-y-auto rounded-2xl sm:rounded-xl border border-slate-200 bg-white p-4 sm:p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+      <div className="w-full max-w-lg max-h-[92vh] max-h-[92dvh] overflow-y-auto overscroll-contain touch-pan-y sd-scroll-area rounded-2xl sm:rounded-xl border border-slate-200 bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between gap-3">
           <h2
             id="export-modal-title"

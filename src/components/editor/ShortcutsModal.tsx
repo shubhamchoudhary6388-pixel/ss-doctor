@@ -34,9 +34,9 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
       role="dialog"
       aria-modal="true"
       aria-labelledby="shortcuts-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:p-4 backdrop-blur-xs"
     >
-      <div className="max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+      <div className="max-h-[88vh] max-h-[88dvh] w-full max-w-lg overflow-y-auto overscroll-contain touch-pan-y sd-scroll-area rounded-2xl sm:rounded-xl border border-slate-200 bg-white p-4 sm:p-6 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
           <h2 id="shortcuts-modal-title" className="font-display text-lg font-bold text-slate-900 dark:text-white">
             Keyboard Shortcuts

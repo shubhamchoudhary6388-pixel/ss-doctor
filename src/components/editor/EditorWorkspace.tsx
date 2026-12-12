@@ -1,4 +1,14 @@
-import { AlertCircle, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
+import {
+  AlertCircle,
+  Check,
+  MousePointer2,
+  Pencil,
+  ShieldCheck,
+  SlidersHorizontal,
+  Type,
+  Undo2,
+  X,
+} from 'lucide-react';
 import {
   Circle,
   Line,
@@ -30,6 +40,7 @@ import type {
   ExportOptions,
   HighlightSettings,
   ImageMetadata,
+  PathSettings,
   PixelateSettings,
   RedactionCoverMethod,
   SafetyComparisonView,
@@ -40,11 +51,20 @@ import type {
 } from '../../types/editor';
 import {
   calculateFitZoom,
+  clamp,
   clampCropRect,
   clampZoom,
   createCenteredCropRect,
 } from '../../utils/canvasMath';
 import {
+  decidePointerDownGesture,
+  normalizePointerEvent,
+  resolveShapeCreationOnRelease,
+  shouldIgnorePointerStart,
+  type CanvasGestureState,
+} from '../../utils/canvasInteraction';
+import {
+  applyTouchControlDefaults,
   applyViewportZoom,
   captureCanvasSnapshot,
   configureBrush,
@@ -61,6 +81,7 @@ import {
   loadHtmlImage,
   loadImageFromDataUrl,
   nextObjectId,
+  normalizeTextScale,
   restoreCanvasSnapshot,
   safeDisposeCanvas,
   transformFlattenedCanvas,
@@ -87,6 +108,7 @@ import {
   transformRegionsOnCrop,
   transformRegionsOnResize,
 } from '../../utils/safetyMode';
+import { computeDrawerMetrics } from '../../utils/panelLayout';
 import { createSampleScreenshotDataUrl } from '../../utils/sampleScreenshot';
 import { BeforeAfterOverlay, SafetyOverlaySvg } from './BeforeAfterOverlay';
 import { ConfirmModal } from './ConfirmModal';
@@ -104,7 +126,7 @@ const DEFAULT_TEXT_SETTINGS: TextSettings = {
   fontWeight: 'bold',
   fontStyle: 'normal',
   underline: false,
-  fill: '#0f172a',
+  fill: '#0F172A',
   backgroundColor: '',
   textAlign: 'left',
   charSpacing: 0,
@@ -114,9 +136,9 @@ const DEFAULT_TEXT_SETTINGS: TextSettings = {
 };
 
 const DEFAULT_SHAPE_SETTINGS: ShapeSettings = {
-  fill: '#2563eb',
+  fill: '#2563EB',
   fillTransparent: true,
-  stroke: '#dc2626',
+  stroke: '#DC2626',
   strokeWidth: 4,
   opacity: 1,
   cornerRadius: 0,
@@ -124,13 +146,15 @@ const DEFAULT_SHAPE_SETTINGS: ShapeSettings = {
 };
 
 const DEFAULT_BRUSH_SETTINGS: BrushSettings = {
-  color: '#ffffff',
+  color: '#FFFFFF',
   size: 16,
   opacity: 1,
+  smoothing: 3,
+  mode: 'draw',
 };
 
 const DEFAULT_HIGHLIGHT_SETTINGS: HighlightSettings = {
-  color: '#facc15',
+  color: '#FACC15',
   size: 26,
   opacity: 0.4,
 };
@@ -138,11 +162,13 @@ const DEFAULT_HIGHLIGHT_SETTINGS: HighlightSettings = {
 const DEFAULT_BLUR_SETTINGS: BlurSettings = {
   intensity: 10,
   defaultSize: 200,
+  defaultHeight: 56,
 };
 
 const DEFAULT_PIXELATE_SETTINGS: PixelateSettings = {
   blockSize: 12,
   defaultSize: 200,
+  defaultHeight: 56,
 };
 
 export function EditorWorkspace() {
@@ -161,6 +187,7 @@ export function EditorWorkspace() {
   const [activeTool, setActiveTool] = useState<EditorToolId>('select');
   const [zoom, setZoom] = useState<number>(1);
   const [isPanMode, setIsPanMode] = useState(false);
+  const [isTextEditing, setIsTextEditing] = useState(false);
   const [selectedInfo, setSelectedInfo] = useState<SelectedObjectInfo>({
     kind: 'none',
     opacity: 1,
@@ -220,6 +247,10 @@ export function EditorWorkspace() {
   textSettingsRef.current = textSettings;
   const shapeSettingsRef = useRef(shapeSettings);
   shapeSettingsRef.current = shapeSettings;
+  const brushSettingsRef = useRef(brushSettings);
+  brushSettingsRef.current = brushSettings;
+  const highlightSettingsRef = useRef(highlightSettings);
+  highlightSettingsRef.current = highlightSettings;
   const blurSettingsRef = useRef(blurSettings);
   blurSettingsRef.current = blurSettings;
   const pixelateSettingsRef = useRef(pixelateSettings);
@@ -236,9 +267,104 @@ export function EditorWorkspace() {
     lastY: number;
   } | null>(null);
   const exportBlobUrlRef = useRef<string | null>(null);
+  const canvasDomCleanupRef = useRef<(() => void) | null>(null);
   const canvasEpochRef = useRef(0);
   const loadSeqRef = useRef(0);
   const redactionSeqRef = useRef(0);
+  const [viewportMetrics, setViewportMetrics] = useState<{
+    viewportWidth: number;
+    viewportHeight: number;
+    visualViewportHeight: number | null;
+    visualOffsetTop: number;
+  }>(() => ({
+    viewportWidth: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    viewportHeight: typeof window !== 'undefined' ? window.innerHeight : 800,
+    visualViewportHeight:
+      typeof window !== 'undefined' && window.visualViewport
+        ? Math.round(window.visualViewport.height)
+        : null,
+    visualOffsetTop:
+      typeof window !== 'undefined' && window.visualViewport
+        ? Math.round(window.visualViewport.offsetTop)
+        : 0,
+  }));
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncViewportMetrics = () => {
+      const vv = window.visualViewport;
+      setViewportMetrics({
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        visualViewportHeight: vv ? Math.round(vv.height) : null,
+        visualOffsetTop: vv ? Math.round(vv.offsetTop) : 0,
+      });
+    };
+    syncViewportMetrics();
+    window.addEventListener('resize', syncViewportMetrics);
+    window.addEventListener('orientationchange', syncViewportMetrics);
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', syncViewportMetrics);
+    vv?.addEventListener('scroll', syncViewportMetrics);
+    return () => {
+      window.removeEventListener('resize', syncViewportMetrics);
+      window.removeEventListener('orientationchange', syncViewportMetrics);
+      vv?.removeEventListener('resize', syncViewportMetrics);
+      vv?.removeEventListener('scroll', syncViewportMetrics);
+    };
+  }, []);
+
+  const drawerMetrics = useMemo(
+    () => computeDrawerMetrics(viewportMetrics),
+    [viewportMetrics],
+  );
+
+  useEffect(() => {
+    if (drawerMetrics.mode === 'desktop-sidebar' && mobileInspectorOpen) {
+      setMobileInspectorOpen(false);
+    }
+  }, [drawerMetrics.mode, mobileInspectorOpen]);
+
+  const anyModalOrDrawerOpen =
+    mobileInspectorOpen || exportModalOpen || shortcutsOpen || Boolean(pendingConfirm);
+
+  useEffect(() => {
+    if (!anyModalOrDrawerOpen || typeof window === 'undefined') return;
+    const savedScrollY = window.scrollY || window.pageYOffset || 0;
+    const html = document.documentElement;
+    const body = document.body;
+    const prevHtmlOverflow = html.style.overflow;
+    const prevBodyPosition = body.style.position;
+    const prevBodyTop = body.style.top;
+    const prevBodyWidth = body.style.width;
+    const prevBodyOverflow = body.style.overflow;
+
+    html.style.overflow = 'hidden';
+    body.style.position = 'fixed';
+    body.style.top = `-${savedScrollY}px`;
+    body.style.width = '100%';
+    body.style.overflow = 'hidden';
+
+    return () => {
+      html.style.overflow = prevHtmlOverflow;
+      body.style.position = prevBodyPosition;
+      body.style.top = prevBodyTop;
+      body.style.width = prevBodyWidth;
+      body.style.overflow = prevBodyOverflow;
+      window.scrollTo(0, savedScrollY);
+    };
+  }, [anyModalOrDrawerOpen]);
+
+  useEffect(() => {
+    if (!mobileInspectorOpen || typeof window === 'undefined') return;
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileInspectorOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [mobileInspectorOpen]);
 
   const clearExportResult = useCallback(() => {
     if (exportBlobUrlRef.current) {
@@ -254,6 +380,10 @@ export function EditorWorkspace() {
 
   const disposeActiveCanvas = useCallback(async () => {
     canvasEpochRef.current += 1;
+    if (canvasDomCleanupRef.current) {
+      canvasDomCleanupRef.current();
+      canvasDomCleanupRef.current = null;
+    }
     const oldCanvas = fabricRef.current;
     fabricRef.current = null;
     if (oldCanvas) {
@@ -339,6 +469,13 @@ export function EditorWorkspace() {
       lockUniScaling: Boolean(aspect),
     });
     (overlay as ExtendedFabricObject).sdIsCropOverlay = true;
+    applyTouchControlDefaults(overlay);
+    overlay.set({
+      cornerColor: '#ffffff',
+      cornerStrokeColor: '#2563eb',
+      borderColor: '#2563eb',
+      cornerStyle: 'rect',
+    });
     overlay.setControlsVisibility({ mtr: false });
 
     overlay.on('modified', () => {
@@ -434,6 +571,7 @@ export function EditorWorkspace() {
         computeAndApplyFitZoom(w, h);
         setActiveTool('select');
         setIsPanMode(false);
+        setIsTextEditing(false);
         setSafetyModeActive(false);
         setSafetyComparisonView('edited');
         setSensitiveRegions([]);
@@ -446,396 +584,655 @@ export function EditorWorkspace() {
         const freshHistory = pushHistory(createHistoryState<CanvasSnapshot>(35), initialSnap);
         setHistory(freshHistory);
 
-          // Wire canvas events
-          let isDrawingShape = false;
-          let isPanning = false;
-          let panLastX = 0;
-          let panLastY = 0;
-          let startX = 0;
-          let startY = 0;
-          let tempObj: FabricObject | null = null;
+        // Wire canvas events using explicit pointer/gesture state machine
+        let gestureState: CanvasGestureState = 'idle';
+        let activePointerId: number | null = null;
+        let lastTouchTimestampMs = 0;
+        let hadActiveSelectionBeforeGesture = false;
+        let activeObjectBeforeDown: ExtendedFabricObject | undefined = undefined;
+        let wasTextEditingBeforeDown = false;
+        let textBeforeInlineEdit = '';
+        let gestureWasCancelled = false;
+        let startX = 0;
+        let startY = 0;
+        let tempObj: FabricObject | null = null;
 
-          canvas.on('selection:created', syncSelection);
-          canvas.on('selection:updated', syncSelection);
-          canvas.on('selection:cleared', syncSelection);
+        const abortActiveCreation = () => {
+          gestureWasCancelled = true;
+          if (tempObj && isCanvasAlive(canvas)) {
+            canvas.remove(tempObj);
+            canvas.requestRenderAll();
+          }
+          tempObj = null;
+          gestureState = 'idle';
+          activePointerId = null;
+          activeObjectBeforeDown = undefined;
+          wasTextEditingBeforeDown = false;
+          hadActiveSelectionBeforeGesture = false;
+        };
 
-          canvas.on('path:created', (opt) => {
-            if (epoch !== canvasEpochRef.current || !isCanvasAlive(canvas)) return;
-            const ext = opt.path as ExtendedFabricObject;
-            ext.sdId = nextObjectId(activeToolRef.current === 'highlight' ? 'hl' : 'br');
-            ext.sdKind = activeToolRef.current === 'highlight' ? 'highlight' : 'brush';
+        const upperEl = canvas.upperCanvasEl;
+        if (upperEl) {
+          upperEl.style.touchAction = 'none';
+          const onDomPointerDown = (ev: PointerEvent) => {
+            if (ev.pointerType === 'touch') {
+              lastTouchTimestampMs = Date.now();
+            }
+          };
+          const onDomPointerCancel = () => {
+            abortActiveCreation();
+          };
+          const onWindowPointerRelease = () => {
+            activePointerId = null;
+          };
+          const onDomTouchStart = (ev: TouchEvent) => {
+            lastTouchTimestampMs = Date.now();
+            if (ev.touches && ev.touches.length > 1) {
+              abortActiveCreation();
+            }
+          };
+
+          upperEl.addEventListener('pointerdown', onDomPointerDown, { capture: true, passive: true });
+          upperEl.addEventListener('pointercancel', onDomPointerCancel, { capture: true, passive: true });
+          upperEl.addEventListener('touchstart', onDomTouchStart, { capture: true, passive: true });
+          upperEl.addEventListener('touchcancel', onDomPointerCancel, { capture: true, passive: true });
+          window.addEventListener('pointerup', onWindowPointerRelease, { passive: true });
+          window.addEventListener('pointercancel', onDomPointerCancel, { passive: true });
+
+          canvasDomCleanupRef.current = () => {
+            upperEl.removeEventListener('pointerdown', onDomPointerDown, { capture: true });
+            upperEl.removeEventListener('pointercancel', onDomPointerCancel, { capture: true });
+            upperEl.removeEventListener('touchstart', onDomTouchStart, { capture: true });
+            upperEl.removeEventListener('touchcancel', onDomPointerCancel, { capture: true });
+            window.removeEventListener('pointerup', onWindowPointerRelease);
+            window.removeEventListener('pointercancel', onDomPointerCancel);
+          };
+        }
+
+        canvas.on('selection:created', () => {
+          syncSelection();
+        });
+        canvas.on('selection:updated', () => {
+          syncSelection();
+        });
+        canvas.on('selection:cleared', () => {
+          setIsTextEditing(false);
+          syncSelection();
+        });
+
+        canvas.on('text:editing:entered', (opt) => {
+          const target = opt.target as Textbox | IText | undefined;
+          textBeforeInlineEdit = target?.text ?? '';
+          setIsTextEditing(true);
+          syncSelection();
+        });
+
+        canvas.on('text:editing:exited', (opt) => {
+          if (epoch !== canvasEpochRef.current || !isCanvasAlive(canvas)) return;
+          const target = opt.target as Textbox | IText | undefined;
+          setIsTextEditing(false);
+          syncSelection();
+          if (target && !isRestoringHistoryRef.current && (target.text ?? '') !== textBeforeInlineEdit) {
             commitSnapshot();
-          });
+          }
+        });
 
-          canvas.on('object:modified', async (evt) => {
-            if (epoch !== canvasEpochRef.current || !isCanvasAlive(canvas)) return;
-            const target = evt.target as ExtendedFabricObject | undefined;
-            if (target && target.sdIsCropOverlay) {
+        canvas.on('mouse:dblclick', (opt) => {
+          const target = opt.target as ExtendedFabricObject | undefined;
+          if (!target || target.sdIsCropOverlay) return;
+          if (target instanceof Textbox || target instanceof IText) {
+            canvas.setActiveObject(target);
+            target.enterEditing();
+            target.selectAll();
+            setIsTextEditing(true);
+            canvas.requestRenderAll();
+            syncSelection();
+          }
+        });
+
+        canvas.on('path:created', (opt) => {
+          if (epoch !== canvasEpochRef.current || !isCanvasAlive(canvas)) return;
+          const isHighlight = activeToolRef.current === 'highlight';
+          const ext = opt.path as ExtendedFabricObject;
+          const strokeColor = isHighlight
+            ? highlightSettingsRef.current.color
+            : brushSettingsRef.current.color;
+          const strokeOpacity = isHighlight
+            ? clamp(highlightSettingsRef.current.opacity, 0.1, 0.75)
+            : clamp(brushSettingsRef.current.opacity, 0.1, 1);
+
+          ext.set({
+            stroke: strokeColor,
+            opacity: strokeOpacity,
+            strokeUniform: true,
+            selectable: true,
+            evented: true,
+          });
+          ext.sdId = nextObjectId(isHighlight ? 'hl' : 'br');
+          ext.sdKind = isHighlight ? 'highlight' : 'brush';
+          applyTouchControlDefaults(ext);
+          ext.setCoords();
+          canvas.requestRenderAll();
+          commitSnapshot();
+        });
+
+        canvas.on('object:modified', async (evt) => {
+          if (epoch !== canvasEpochRef.current || !isCanvasAlive(canvas)) return;
+          const target = evt.target as ExtendedFabricObject | undefined;
+          if (target && target.sdIsCropOverlay) {
+            return;
+          }
+          if (target && (target instanceof Textbox || target instanceof IText)) {
+            normalizeTextScale(target);
+          }
+          if (
+            target &&
+            (target.sdKind === 'blur' || target.sdKind === 'pixelate') &&
+            imageMetaRef.current
+          ) {
+            const redactionSeq = ++redactionSeqRef.current;
+            const strength =
+              target.sdKind === 'blur'
+                ? target.sdIntensity ?? blurSettingsRef.current.intensity
+                : target.sdBlockSize ?? pixelateSettingsRef.current.blockSize;
+            await updateRedactionPatchStrength(
+              canvas,
+              target,
+              imageMetaRef.current.currentWidth,
+              imageMetaRef.current.currentHeight,
+              strength,
+            );
+            if (
+              epoch !== canvasEpochRef.current ||
+              redactionSeq !== redactionSeqRef.current ||
+              !isCanvasAlive(canvas)
+            ) {
               return;
             }
-            if (
-              target &&
-              (target.sdKind === 'blur' || target.sdKind === 'pixelate') &&
-              imageMetaRef.current
-            ) {
-              const redactionSeq = ++redactionSeqRef.current;
-              const strength =
-                target.sdKind === 'blur'
-                  ? target.sdIntensity ?? blurSettingsRef.current.intensity
-                  : target.sdBlockSize ?? pixelateSettingsRef.current.blockSize;
-              await updateRedactionPatchStrength(
-                canvas,
-                target,
-                imageMetaRef.current.currentWidth,
-                imageMetaRef.current.currentHeight,
-                strength,
-              );
-              if (
-                epoch !== canvasEpochRef.current ||
-                redactionSeq !== redactionSeqRef.current ||
-                !isCanvasAlive(canvas)
-              ) {
-                return;
+          }
+          syncSelection();
+          commitSnapshot();
+        });
+
+        canvas.on('text:changed', () => {
+          syncSelection();
+        });
+
+        canvas.on('mouse:down:before', (opt: TPointerEventInfo) => {
+          const pointerMeta = normalizePointerEvent(opt.e, lastTouchTimestampMs);
+          if (!shouldIgnorePointerStart(pointerMeta, activePointerId)) {
+            const active = canvas.getActiveObject() as ExtendedFabricObject | undefined;
+            activeObjectBeforeDown = active;
+            wasTextEditingBeforeDown = Boolean(
+              active && (active instanceof Textbox || active instanceof IText) && active.isEditing,
+            );
+          }
+        });
+
+        canvas.on('mouse:down', (opt: TPointerEventInfo) => {
+          const pointerMeta = normalizePointerEvent(opt.e, lastTouchTimestampMs);
+          if (pointerMeta.pointerType === 'touch') {
+            lastTouchTimestampMs = Date.now();
+          }
+          if (shouldIgnorePointerStart(pointerMeta, activePointerId)) {
+            return;
+          }
+          activePointerId = pointerMeta.pointerId;
+
+          const tool = activeToolRef.current;
+          const isPanningRequested = Boolean(
+            (isSpacePressedRef.current || isPanModeRef.current) && viewportRef.current,
+          );
+
+          // Panning is handled exclusively by viewportRef pointer handlers so scroll never doubles.
+          if (isPanningRequested) {
+            gestureState = 'panning';
+            activeObjectBeforeDown = undefined;
+            wasTextEditingBeforeDown = false;
+            canvas.selection = false;
+            return;
+          }
+
+          if (tool === 'eraser') {
+            gestureState = 'erasing';
+            activeObjectBeforeDown = undefined;
+            wasTextEditingBeforeDown = false;
+            if (opt.target && !(opt.target as ExtendedFabricObject).sdIsCropOverlay) {
+              canvas.remove(opt.target);
+              canvas.discardActiveObject();
+              canvas.requestRenderAll();
+              syncSelection();
+              commitSnapshot();
+            }
+            return;
+          }
+
+          const rawTransform = (opt as unknown as { transform?: { corner?: string } }).transform;
+          const targetObj = opt.target as ExtendedFabricObject | undefined;
+          const currentActive =
+            activeObjectBeforeDown ??
+            (canvas.getActiveObject() as ExtendedFabricObject | undefined);
+          const wasEditing = wasTextEditingBeforeDown;
+          activeObjectBeforeDown = undefined;
+          wasTextEditingBeforeDown = false;
+          const hadActiveSelection = Boolean(currentActive && !currentActive.sdIsCropOverlay);
+
+          const decision = decidePointerDownGesture({
+            tool,
+            brushMode: brushSettingsRef.current.mode,
+            isPanningRequested: false,
+            hasActiveTransform: Boolean(rawTransform?.corner),
+            transformCorner: rawTransform?.corner,
+            hasTarget: Boolean(targetObj),
+            isTargetCropOverlay: Boolean(targetObj?.sdIsCropOverlay),
+            targetKind: targetObj?.sdKind,
+            isTargetAlreadyActive: Boolean(targetObj && currentActive === targetObj),
+            hadActiveSelection,
+            wasTextEditingBeforeDown: wasEditing,
+          });
+
+          gestureState = decision.nextState;
+
+          if (decision.cancelActiveTextEdit) {
+            if (currentActive && (currentActive instanceof Textbox || currentActive instanceof IText)) {
+              if (currentActive.isEditing) {
+                currentActive.exitEditing();
               }
             }
+            canvas.discardActiveObject();
+            setIsTextEditing(false);
+            canvas.requestRenderAll();
             syncSelection();
-            commitSnapshot();
-          });
+            activePointerId = null;
+            return;
+          }
 
-          canvas.on('text:changed', () => {
-            syncSelection();
-          });
-
-          canvas.on('mouse:down', (opt: TPointerEventInfo) => {
-            const tool = activeToolRef.current;
-
-            // Pan mode with Space key or Pan toggle
-            if ((isSpacePressedRef.current || isPanModeRef.current) && viewportRef.current) {
-              isPanning = true;
-              const ev = opt.e as MouseEvent;
-              panLastX = typeof ev.clientX === 'number' ? ev.clientX : 0;
-              panLastY = typeof ev.clientY === 'number' ? ev.clientY : 0;
-              canvas.selection = false;
-              return;
-            }
-
-            // Eraser mode: click object to delete
-            if (tool === 'eraser') {
-              if (opt.target && !(opt.target as ExtendedFabricObject).sdIsCropOverlay) {
-                canvas.remove(opt.target);
-                canvas.discardActiveObject();
+          if (!decision.shouldCreateShape) {
+            if (
+              decision.shouldSelectTarget &&
+              targetObj &&
+              !targetObj.sdIsCropOverlay
+            ) {
+              if (canvas.getActiveObject() !== targetObj) {
+                canvas.setActiveObject(targetObj);
                 canvas.requestRenderAll();
                 syncSelection();
-                commitSnapshot();
               }
-              return;
-            }
-
-            if (tool === 'text') {
-              // If clicking an existing text object, let Fabric select/edit it
-              if (opt.target && (opt.target instanceof Textbox || opt.target instanceof IText)) {
-                return;
-              }
-              const pt = opt.scenePoint;
-              const tb = createTextObject(pt.x, pt.y, textSettingsRef.current);
-              canvas.add(tb);
-              canvas.setActiveObject(tb);
-              tb.enterEditing();
-              tb.selectAll();
-              setActiveTool('select');
-              syncSelection();
-              commitSnapshot();
-              return;
-            }
-
-            if (
-              tool === 'rect' ||
-              tool === 'circle' ||
-              tool === 'line' ||
-              tool === 'arrow' ||
-              tool === 'blur' ||
-              tool === 'pixelate' ||
-              tool === 'mark-sensitive'
-            ) {
-              // If user clicked an existing object while holding select handles, allow selection if Select tool,
-              // otherwise draw new shape/redaction/sensitive-marker
-              isDrawingShape = true;
-              const pt = opt.scenePoint;
-              startX = pt.x;
-              startY = pt.y;
-              canvas.selection = false;
-
-              const sh = shapeSettingsRef.current;
-              const fillVal = sh.fillTransparent ? 'transparent' : sh.fill;
-
-              if (tool === 'rect') {
-                tempObj = new Rect({
-                  left: startX,
-                  top: startY,
-                  width: 1,
-                  height: 1,
-                  originX: 'left',
-                  originY: 'top',
-                  fill: fillVal,
-                  stroke: sh.stroke,
-                  strokeWidth: sh.strokeWidth,
-                  rx: sh.cornerRadius,
-                  ry: sh.cornerRadius,
-                  opacity: sh.opacity,
-                });
-                (tempObj as ExtendedFabricObject).sdId = nextObjectId('rect');
-                (tempObj as ExtendedFabricObject).sdKind = 'rect';
-                canvas.add(tempObj);
-              } else if (tool === 'circle') {
-                tempObj = new Circle({
-                  left: startX,
-                  top: startY,
-                  radius: 1,
-                  originX: 'left',
-                  originY: 'top',
-                  fill: fillVal,
-                  stroke: sh.stroke,
-                  strokeWidth: sh.strokeWidth,
-                  opacity: sh.opacity,
-                });
-                (tempObj as ExtendedFabricObject).sdId = nextObjectId('circ');
-                (tempObj as ExtendedFabricObject).sdKind = 'circle';
-                canvas.add(tempObj);
-              } else if (tool === 'line' || tool === 'arrow') {
-                tempObj = new Line([startX, startY, startX, startY], {
-                  stroke: sh.stroke,
-                  strokeWidth: Math.max(2, sh.strokeWidth),
-                  strokeLineCap: 'round',
-                  opacity: sh.opacity,
-                });
-                (tempObj as ExtendedFabricObject).sdId = nextObjectId(tool);
-                (tempObj as ExtendedFabricObject).sdKind = tool;
-                canvas.add(tempObj);
-              } else if (tool === 'blur' || tool === 'pixelate') {
-                tempObj = new Rect({
-                  left: startX,
-                  top: startY,
-                  width: 1,
-                  height: 1,
-                  originX: 'left',
-                  originY: 'top',
-                  fill: 'rgba(37, 99, 235, 0.14)',
-                  stroke: '#2563eb',
-                  strokeWidth: 1.5,
-                  strokeDashArray: [5, 4],
-                });
-                canvas.add(tempObj);
-              } else if (tool === 'mark-sensitive') {
-                tempObj = new Rect({
-                  left: startX,
-                  top: startY,
-                  width: 1,
-                  height: 1,
-                  originX: 'left',
-                  originY: 'top',
-                  fill: 'rgba(245, 158, 11, 0.18)',
-                  stroke: '#d97706',
-                  strokeWidth: 2,
-                  strokeDashArray: [6, 4],
-                });
-                (tempObj as ExtendedFabricObject).sdIsCropOverlay = true;
-                canvas.add(tempObj);
+              if (
+                decision.editExistingText &&
+                (targetObj instanceof Textbox || targetObj instanceof IText)
+              ) {
+                targetObj.enterEditing();
+                setIsTextEditing(true);
               }
             }
+            return;
+          }
+
+          gestureWasCancelled = false;
+          hadActiveSelectionBeforeGesture = hadActiveSelection;
+          const pt = opt.scenePoint;
+          startX = pt.x;
+          startY = pt.y;
+          canvas.selection = false;
+
+          const sh = shapeSettingsRef.current;
+          const fillVal = sh.fillTransparent ? 'transparent' : sh.fill;
+
+          if (tool === 'text') {
+            tempObj = new Rect({
+              left: startX,
+              top: startY,
+              width: 1,
+              height: 1,
+              originX: 'left',
+              originY: 'top',
+              fill: 'rgba(37, 99, 235, 0.08)',
+              stroke: '#2563eb',
+              strokeWidth: 1.5,
+              strokeDashArray: [5, 4],
+              selectable: false,
+              evented: false,
+            });
+            canvas.add(tempObj);
+          } else if (tool === 'rect') {
+            tempObj = new Rect({
+              left: startX,
+              top: startY,
+              width: 1,
+              height: 1,
+              originX: 'left',
+              originY: 'top',
+              fill: fillVal,
+              stroke: sh.stroke,
+              strokeWidth: sh.strokeWidth,
+              strokeUniform: true,
+              rx: sh.cornerRadius,
+              ry: sh.cornerRadius,
+              opacity: sh.opacity,
+              selectable: false,
+              evented: false,
+            });
+            (tempObj as ExtendedFabricObject).sdId = nextObjectId('rect');
+            (tempObj as ExtendedFabricObject).sdKind = 'rect';
+            applyTouchControlDefaults(tempObj);
+            canvas.add(tempObj);
+          } else if (tool === 'circle') {
+            tempObj = new Circle({
+              left: startX,
+              top: startY,
+              radius: 1,
+              originX: 'left',
+              originY: 'top',
+              fill: fillVal,
+              stroke: sh.stroke,
+              strokeWidth: sh.strokeWidth,
+              strokeUniform: true,
+              opacity: sh.opacity,
+              selectable: false,
+              evented: false,
+            });
+            (tempObj as ExtendedFabricObject).sdId = nextObjectId('circ');
+            (tempObj as ExtendedFabricObject).sdKind = 'circle';
+            applyTouchControlDefaults(tempObj);
+            canvas.add(tempObj);
+          } else if (tool === 'line' || tool === 'arrow') {
+            tempObj = new Line([startX, startY, startX, startY], {
+              stroke: sh.stroke,
+              strokeWidth: Math.max(2, sh.strokeWidth),
+              strokeLineCap: 'round',
+              strokeUniform: true,
+              opacity: sh.opacity,
+              selectable: false,
+              evented: false,
+            });
+            (tempObj as ExtendedFabricObject).sdId = nextObjectId(tool);
+            (tempObj as ExtendedFabricObject).sdKind = tool;
+            applyTouchControlDefaults(tempObj);
+            canvas.add(tempObj);
+          } else if (tool === 'blur' || tool === 'pixelate') {
+            tempObj = new Rect({
+              left: startX,
+              top: startY,
+              width: 1,
+              height: 1,
+              originX: 'left',
+              originY: 'top',
+              fill: 'rgba(37, 99, 235, 0.14)',
+              stroke: '#2563eb',
+              strokeWidth: 1.5,
+              strokeDashArray: [5, 4],
+              selectable: false,
+              evented: false,
+            });
+            canvas.add(tempObj);
+          } else if (tool === 'mark-sensitive') {
+            tempObj = new Rect({
+              left: startX,
+              top: startY,
+              width: 1,
+              height: 1,
+              originX: 'left',
+              originY: 'top',
+              fill: 'rgba(245, 158, 11, 0.18)',
+              stroke: '#d97706',
+              strokeWidth: 2,
+              strokeDashArray: [6, 4],
+              selectable: false,
+              evented: false,
+            });
+            (tempObj as ExtendedFabricObject).sdIsCropOverlay = true;
+            canvas.add(tempObj);
+          }
+        });
+
+        canvas.on('mouse:move', (opt: TPointerEventInfo) => {
+          if (gestureState !== 'creating' || !tempObj) return;
+          const pt = opt.scenePoint;
+          const tool = activeToolRef.current;
+
+          if (
+            tool === 'text' ||
+            tool === 'rect' ||
+            tool === 'blur' ||
+            tool === 'pixelate' ||
+            tool === 'mark-sensitive'
+          ) {
+            const left = Math.min(startX, pt.x);
+            const top = Math.min(startY, pt.y);
+            const width = Math.abs(pt.x - startX);
+            const height = Math.abs(pt.y - startY);
+            tempObj.set({ left, top, width, height });
+            tempObj.setCoords();
+          } else if (tool === 'circle') {
+            const left = Math.min(startX, pt.x);
+            const top = Math.min(startY, pt.y);
+            const radius = Math.max(
+              2,
+              Math.max(Math.abs(pt.x - startX), Math.abs(pt.y - startY)) / 2,
+            );
+            (tempObj as Circle).set({ left, top, radius });
+            tempObj.setCoords();
+          } else if (tool === 'line' || tool === 'arrow') {
+            (tempObj as Line).set({ x2: pt.x, y2: pt.y });
+            tempObj.setCoords();
+          }
+          canvas.requestRenderAll();
+        });
+
+        canvas.on('mouse:up', async (opt: TPointerEventInfo) => {
+          activePointerId = null;
+
+          if (gestureState === 'panning') {
+            gestureState = 'idle';
+            canvas.selection = activeToolRef.current === 'select';
+            return;
+          }
+
+          if (gestureState !== 'creating' || !tempObj) {
+            gestureState = 'idle';
+            return;
+          }
+
+          gestureState = 'idle';
+          const tool = activeToolRef.current;
+          const pt = opt.scenePoint;
+          const dragW = Math.abs(pt.x - startX);
+          const dragH = Math.abs(pt.y - startY);
+          const currentZoom = zoomRef.current || 1;
+          const meta = imageMetaRef.current;
+
+          const outcome = resolveShapeCreationOnRelease({
+            dragWidth: dragW * currentZoom,
+            dragHeight: dragH * currentZoom,
+            hadActiveSelectionBeforeGesture,
+            wasCancelled: gestureWasCancelled,
+            minDragThreshold: tool === 'text' && hadActiveSelectionBeforeGesture ? 24 : 10,
           });
+          hadActiveSelectionBeforeGesture = false;
 
-          canvas.on('mouse:move', (opt: TPointerEventInfo) => {
-            if (isPanning && viewportRef.current) {
-              const ev = opt.e as MouseEvent;
-              if (typeof ev.clientX === 'number' && typeof ev.clientY === 'number') {
-                viewportRef.current.scrollLeft -= ev.clientX - panLastX;
-                viewportRef.current.scrollTop -= ev.clientY - panLastY;
-                panLastX = ev.clientX;
-                panLastY = ev.clientY;
-              }
-              return;
-            }
-
-            if (!isDrawingShape || !tempObj) return;
-            const pt = opt.scenePoint;
-            const tool = activeToolRef.current;
-
-            if (
-              tool === 'rect' ||
-              tool === 'blur' ||
-              tool === 'pixelate' ||
-              tool === 'mark-sensitive'
-            ) {
-              const left = Math.min(startX, pt.x);
-              const top = Math.min(startY, pt.y);
-              const width = Math.abs(pt.x - startX);
-              const height = Math.abs(pt.y - startY);
-              tempObj.set({ left, top, width, height });
-              tempObj.setCoords();
-            } else if (tool === 'circle') {
-              const left = Math.min(startX, pt.x);
-              const top = Math.min(startY, pt.y);
-              const radius = Math.max(2, Math.max(Math.abs(pt.x - startX), Math.abs(pt.y - startY)) / 2);
-              (tempObj as Circle).set({ left, top, radius });
-              tempObj.setCoords();
-            } else if (tool === 'line' || tool === 'arrow') {
-              (tempObj as Line).set({ x2: pt.x, y2: pt.y });
-              tempObj.setCoords();
+          if (
+            outcome === 'cancel-and-discard' ||
+            outcome === 'deselect-instead-of-duplicate'
+          ) {
+            canvas.remove(tempObj);
+            tempObj = null;
+            if (outcome === 'deselect-instead-of-duplicate') {
+              canvas.discardActiveObject();
+              setIsTextEditing(false);
+              syncSelection();
             }
             canvas.requestRenderAll();
-          });
+            return;
+          }
 
-          canvas.on('mouse:up', async (opt: TPointerEventInfo) => {
-            if (isPanning) {
-              isPanning = false;
-              canvas.selection = activeToolRef.current === 'select';
-              return;
+          if (tool === 'text') {
+            canvas.remove(tempObj);
+            tempObj = null;
+            const curMeta = imageMetaRef.current;
+            const rawLeft = outcome === 'commit-dragged-shape' ? Math.min(startX, pt.x) : startX;
+            const rawTop = outcome === 'commit-dragged-shape' ? Math.min(startY, pt.y) : startY;
+            const boxWidth =
+              outcome === 'commit-dragged-shape' && dragW >= 48
+                ? Math.round(dragW)
+                : 220;
+            const clampedLeft = curMeta
+              ? clamp(Math.round(rawLeft), 8, Math.max(8, curMeta.currentWidth - 100))
+              : Math.round(rawLeft);
+            const clampedTop = curMeta
+              ? clamp(Math.round(rawTop), 8, Math.max(8, curMeta.currentHeight - 36))
+              : Math.round(rawTop);
+
+            await ensureFontLoaded(textSettingsRef.current.fontFamily);
+            if (epoch !== canvasEpochRef.current || !isCanvasAlive(canvas)) return;
+            const tb = createTextObject(
+              clampedLeft,
+              clampedTop,
+              textSettingsRef.current,
+              'New text',
+              boxWidth,
+            );
+            canvas.add(tb);
+            canvas.setActiveObject(tb);
+            if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+              tb.enterEditing();
+              tb.selectAll();
+              setIsTextEditing(true);
             }
+            canvas.requestRenderAll();
+            syncSelection();
+            commitSnapshot();
+            return;
+          }
 
-            if (!isDrawingShape || !tempObj) return;
-            isDrawingShape = false;
+          if (tool === 'arrow') {
+            canvas.remove(tempObj);
+            const x2 = outcome === 'commit-default-shape' ? startX + 120 : pt.x;
+            const y2 = outcome === 'commit-default-shape' ? startY - 60 : pt.y;
+            const sh = shapeSettingsRef.current;
+            const arrow = createArrowGroup(
+              startX,
+              startY,
+              x2,
+              y2,
+              sh.stroke,
+              Math.max(2, sh.strokeWidth),
+              sh.opacity,
+            );
+            canvas.add(arrow);
+            canvas.setActiveObject(arrow);
+            tempObj = null;
+            syncSelection();
+            commitSnapshot();
+            return;
+          }
 
-            const tool = activeToolRef.current;
-            const pt = opt.scenePoint;
-            const dragW = Math.abs(pt.x - startX);
-            const dragH = Math.abs(pt.y - startY);
-            const meta = imageMetaRef.current;
+          if (tool === 'mark-sensitive') {
+            canvas.remove(tempObj);
+            tempObj = null;
+            if (meta) {
+              const regionRect =
+                outcome === 'commit-default-shape'
+                  ? clampCropRect(
+                      {
+                        left: Math.round(startX - 90),
+                        top: Math.round(startY - 24),
+                        width: 180,
+                        height: 48,
+                      },
+                      meta.currentWidth,
+                      meta.currentHeight,
+                      12,
+                    )
+                  : clampCropRect(
+                      {
+                        left: Math.round(Math.min(startX, pt.x)),
+                        top: Math.round(Math.min(startY, pt.y)),
+                        width: Math.round(dragW),
+                        height: Math.round(dragH),
+                      },
+                      meta.currentWidth,
+                      meta.currentHeight,
+                      12,
+                    );
+              const label =
+                pendingRegionLabelRef.current.trim() ||
+                `Sensitive Area #${sensitiveRegionsRef.current.length + 1}`;
+              const nextRegion: SensitiveRegion = {
+                id: nextObjectId('sens'),
+                label,
+                rect: regionRect,
+              };
+              const nextRegions = [...sensitiveRegionsRef.current, nextRegion];
+              sensitiveRegionsRef.current = nextRegions;
+              setSensitiveRegions(nextRegions);
+              setSafetyModeActive(true);
+              setActiveTool('select');
+              commitSnapshot(nextRegions);
+            }
+            return;
+          }
 
-            if (tool === 'arrow') {
-              canvas.remove(tempObj);
-              const x2 = dragW < 10 && dragH < 10 ? startX + 120 : pt.x;
-              const y2 = dragW < 10 && dragH < 10 ? startY - 60 : pt.y;
-              const sh = shapeSettingsRef.current;
-              const arrow = createArrowGroup(
-                startX,
-                startY,
-                x2,
-                y2,
-                sh.stroke,
-                Math.max(2, sh.strokeWidth),
-                sh.opacity,
+          if (tool === 'blur' || tool === 'pixelate') {
+            canvas.remove(tempObj);
+            tempObj = null;
+            if (meta) {
+              const defaultW =
+                tool === 'blur'
+                  ? blurSettingsRef.current.defaultSize
+                  : pixelateSettingsRef.current.defaultSize;
+              const region =
+                outcome === 'commit-default-shape'
+                  ? {
+                      left: Math.max(0, startX - defaultW / 2),
+                      top: Math.max(0, startY - 28),
+                      width: defaultW,
+                      height: 56,
+                    }
+                  : {
+                      left: Math.min(startX, pt.x),
+                      top: Math.min(startY, pt.y),
+                      width: dragW,
+                      height: dragH,
+                    };
+              const strength =
+                tool === 'blur'
+                  ? blurSettingsRef.current.intensity
+                  : pixelateSettingsRef.current.blockSize;
+              const patch = await createRedactionPatch(
+                canvas,
+                meta.currentWidth,
+                meta.currentHeight,
+                region,
+                tool,
+                strength,
               );
-              canvas.add(arrow);
-              canvas.setActiveObject(arrow);
-              tempObj = null;
-              canvas.selection = true;
+              if (epoch !== canvasEpochRef.current || !isCanvasAlive(canvas)) {
+                return;
+              }
+              canvas.add(patch);
+              canvas.setActiveObject(patch);
               syncSelection();
               commitSnapshot();
-              return;
             }
+            return;
+          }
 
-            if (tool === 'mark-sensitive') {
-              canvas.remove(tempObj);
-              tempObj = null;
-              if (meta) {
-                const regionRect =
-                  dragW < 10 || dragH < 10
-                    ? clampCropRect(
-                        {
-                          left: Math.round(startX - 90),
-                          top: Math.round(startY - 24),
-                          width: 180,
-                          height: 48,
-                        },
-                        meta.currentWidth,
-                        meta.currentHeight,
-                        12,
-                      )
-                    : clampCropRect(
-                        {
-                          left: Math.round(Math.min(startX, pt.x)),
-                          top: Math.round(Math.min(startY, pt.y)),
-                          width: Math.round(dragW),
-                          height: Math.round(dragH),
-                        },
-                        meta.currentWidth,
-                        meta.currentHeight,
-                        12,
-                      );
-                const label =
-                  pendingRegionLabelRef.current.trim() ||
-                  `Sensitive Area #${sensitiveRegionsRef.current.length + 1}`;
-                const nextRegion: SensitiveRegion = {
-                  id: nextObjectId('sens'),
-                  label,
-                  rect: regionRect,
-                };
-                const nextRegions = [...sensitiveRegionsRef.current, nextRegion];
-                sensitiveRegionsRef.current = nextRegions;
-                setSensitiveRegions(nextRegions);
-                setSafetyModeActive(true);
-                setActiveTool('select');
-                commitSnapshot(nextRegions);
-              }
-              if (epoch === canvasEpochRef.current && isCanvasAlive(canvas)) {
-                canvas.selection = true;
-              }
-              return;
+          if (outcome === 'commit-default-shape') {
+            if (tool === 'rect') {
+              tempObj.set({ width: 160, height: 90 });
+            } else if (tool === 'circle') {
+              (tempObj as Circle).set({ radius: 48 });
+            } else if (tool === 'line') {
+              (tempObj as Line).set({ x2: startX + 140, y2: startY });
             }
+          }
 
-            if (tool === 'blur' || tool === 'pixelate') {
-              canvas.remove(tempObj);
-              tempObj = null;
-              if (meta) {
-                const defaultW =
-                  tool === 'blur'
-                    ? blurSettingsRef.current.defaultSize
-                    : pixelateSettingsRef.current.defaultSize;
-                const region =
-                  dragW < 10 || dragH < 10
-                    ? {
-                        left: Math.max(0, startX - defaultW / 2),
-                        top: Math.max(0, startY - 28),
-                        width: defaultW,
-                        height: 56,
-                      }
-                    : {
-                        left: Math.min(startX, pt.x),
-                        top: Math.min(startY, pt.y),
-                        width: dragW,
-                        height: dragH,
-                      };
-                const strength =
-                  tool === 'blur'
-                    ? blurSettingsRef.current.intensity
-                    : pixelateSettingsRef.current.blockSize;
-                const patch = await createRedactionPatch(
-                  canvas,
-                  meta.currentWidth,
-                  meta.currentHeight,
-                  region,
-                  tool,
-                  strength,
-                );
-                if (epoch !== canvasEpochRef.current || !isCanvasAlive(canvas)) {
-                  return;
-                }
-                canvas.add(patch);
-                canvas.setActiveObject(patch);
-                syncSelection();
-                commitSnapshot();
-              }
-              if (epoch === canvasEpochRef.current && isCanvasAlive(canvas)) {
-                canvas.selection = true;
-              }
-              return;
-            }
-
-            // If user just clicked for rect/circle/line without dragging, give a sensible default size
-            if (dragW < 8 && dragH < 8) {
-              if (tool === 'rect') {
-                tempObj.set({ width: 160, height: 90 });
-              } else if (tool === 'circle') {
-                (tempObj as Circle).set({ radius: 48 });
-              } else if (tool === 'line') {
-                (tempObj as Line).set({ x2: startX + 140, y2: startY });
-              }
-              tempObj.setCoords();
-            }
-
-            canvas.setActiveObject(tempObj);
-            tempObj = null;
-            canvas.selection = true;
+          tempObj.set({ selectable: true, evented: true });
+          applyTouchControlDefaults(tempObj);
+          tempObj.setCoords();
+          canvas.setActiveObject(tempObj);
+          tempObj = null;
           canvas.requestRenderAll();
           syncSelection();
           commitSnapshot();
@@ -876,6 +1273,10 @@ export function EditorWorkspace() {
       spawnCropOverlay(cropPreset);
     }
 
+    if (canvas.upperCanvasEl) {
+      canvas.upperCanvasEl.style.touchAction = 'none';
+    }
+
     if (isPanMode) {
       canvas.isDrawingMode = false;
       canvas.selection = false;
@@ -888,15 +1289,19 @@ export function EditorWorkspace() {
     canvas.skipTargetFind = false;
 
     if (activeTool === 'brush') {
-      canvas.isDrawingMode = true;
-      canvas.selection = false;
-      configureBrush(
-        canvas,
-        'brush',
-        brushSettings.color,
-        brushSettings.size,
-        brushSettings.opacity,
-      );
+      const isDrawMode = brushSettings.mode === 'draw';
+      canvas.isDrawingMode = isDrawMode;
+      canvas.selection = !isDrawMode;
+      if (isDrawMode) {
+        configureBrush(
+          canvas,
+          'brush',
+          brushSettings.color,
+          brushSettings.size,
+          brushSettings.opacity,
+          brushSettings.smoothing,
+        );
+      }
     } else if (activeTool === 'highlight') {
       canvas.isDrawingMode = true;
       canvas.selection = false;
@@ -906,6 +1311,7 @@ export function EditorWorkspace() {
         highlightSettings.color,
         highlightSettings.size,
         highlightSettings.opacity,
+        3,
       );
     } else if (activeTool === 'select' || activeTool === 'crop') {
       canvas.isDrawingMode = false;
@@ -916,7 +1322,7 @@ export function EditorWorkspace() {
     }
 
     canvas.defaultCursor =
-      activeTool === 'select'
+      activeTool === 'select' || (activeTool === 'brush' && brushSettings.mode === 'select')
         ? 'default'
         : activeTool === 'eraser'
           ? 'not-allowed'
@@ -934,11 +1340,15 @@ export function EditorWorkspace() {
     spawnCropOverlay,
   ]);
 
-  // Cleanup Fabric instance & any export Blob URL on unmount
+  // Cleanup Fabric instance, DOM listeners & any export Blob URL on unmount
   useEffect(() => {
     return () => {
       loadSeqRef.current += 1;
       canvasEpochRef.current += 1;
+      if (canvasDomCleanupRef.current) {
+        canvasDomCleanupRef.current();
+        canvasDomCleanupRef.current = null;
+      }
       if (exportBlobUrlRef.current) {
         URL.revokeObjectURL(exportBlobUrlRef.current);
         exportBlobUrlRef.current = null;
@@ -1024,6 +1434,7 @@ export function EditorWorkspace() {
       setSelectedInfo({ kind: 'none', opacity: 1, angle: 0 });
       setActiveTool('select');
       setIsPanMode(false);
+      setIsTextEditing(false);
       setSafetyModeActive(false);
       setSafetyComparisonView('edited');
       setSensitiveRegions([]);
@@ -1091,6 +1502,7 @@ export function EditorWorkspace() {
       setSensitiveRegions(restoredRegions);
       sensitiveRegionsRef.current = restoredRegions;
       applyViewportZoom(canvas, w, h, zoomRef.current);
+      setIsTextEditing(false);
       setHistory(nextHist);
       syncSelection();
       bumpCanvasVersion();
@@ -1122,6 +1534,7 @@ export function EditorWorkspace() {
       setSensitiveRegions(restoredRegions);
       sensitiveRegionsRef.current = restoredRegions;
       applyViewportZoom(canvas, w, h, zoomRef.current);
+      setIsTextEditing(false);
       setHistory(nextHist);
       syncSelection();
       bumpCanvasVersion();
@@ -1291,22 +1704,53 @@ export function EditorWorkspace() {
 
   const handleSelectTool = (tool: EditorToolId) => {
     const canvas = fabricRef.current;
-    if (canvas && tool !== 'select') {
-      canvas.discardActiveObject();
-      canvas.requestRenderAll();
-      syncSelection();
+    if (canvas) {
+      const currentActive = canvas.getActiveObject();
+      if (currentActive && (currentActive instanceof Textbox || currentActive instanceof IText) && currentActive.isEditing) {
+        currentActive.exitEditing();
+        setIsTextEditing(false);
+      }
+      if (tool !== 'select') {
+        canvas.discardActiveObject();
+        canvas.requestRenderAll();
+        syncSelection();
+      }
     }
     setIsPanMode(false);
     setActiveTool(tool);
     if (
       window.innerWidth < 1024 &&
-      (tool === 'sticker' ||
-        tool === 'crop' ||
-        tool === 'image' ||
-        tool === 'blur' ||
-        tool === 'pixelate')
+      (tool === 'sticker' || tool === 'crop' || tool === 'image')
     ) {
       setMobileInspectorOpen(true);
+    }
+  };
+
+  const handleEnterTextEdit = () => {
+    const canvas = fabricRef.current;
+    if (!canvas) return;
+    const active = canvas.getActiveObject();
+    if (active && (active instanceof Textbox || active instanceof IText)) {
+      active.enterEditing();
+      active.selectAll();
+      setIsTextEditing(true);
+      canvas.requestRenderAll();
+      syncSelection();
+    }
+  };
+
+  const handleExitTextEdit = () => {
+    const canvas = fabricRef.current;
+    if (!canvas) return;
+    const active = canvas.getActiveObject();
+    if (active && (active instanceof Textbox || active instanceof IText) && active.isEditing) {
+      active.exitEditing();
+      setIsTextEditing(false);
+      canvas.requestRenderAll();
+      syncSelection();
+      commitSnapshot();
+    } else {
+      setIsTextEditing(false);
     }
   };
 
@@ -1316,6 +1760,10 @@ export function EditorWorkspace() {
     if (!canvas) return;
     const active = canvas.getActiveObject();
     if (active && (active instanceof Textbox || active instanceof IText)) {
+      if (active.isEditing) {
+        active.exitEditing();
+        setIsTextEditing(false);
+      }
       if (patch.fontFamily) {
         await ensureFontLoaded(patch.fontFamily);
       }
@@ -1342,15 +1790,94 @@ export function EditorWorkspace() {
     if (!canvas || !meta) return;
     await ensureFontLoaded(textSettings.fontFamily);
     const tb = createTextObject(
-      Math.max(20, Math.round(meta.currentWidth / 2 - 120)),
+      Math.max(20, Math.round(meta.currentWidth / 2 - 110)),
       Math.max(20, Math.round(meta.currentHeight / 2 - 20)),
       textSettings,
+      'New text',
+      220,
     );
     canvas.add(tb);
     canvas.setActiveObject(tb);
-    setActiveTool('select');
+    if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+      tb.enterEditing();
+      tb.selectAll();
+      setIsTextEditing(true);
+    }
+    canvas.requestRenderAll();
     syncSelection();
     commitSnapshot();
+  };
+
+  const handleUpdateBrushSettings = (patch: Partial<BrushSettings>) => {
+    const next = { ...brushSettings, ...patch };
+    setBrushSettings(next);
+    if (patch.mode === 'draw') {
+      const canvas = fabricRef.current;
+      if (canvas && canvas.getActiveObject()) {
+        canvas.discardActiveObject();
+        canvas.requestRenderAll();
+        syncSelection();
+      }
+    }
+  };
+
+  const handleUpdatePathSettings = (patch: Partial<PathSettings>) => {
+    const canvas = fabricRef.current;
+    if (!canvas) return;
+    const active = canvas.getActiveObject() as ExtendedFabricObject | undefined;
+    if (!active) return;
+
+    const pathKind = active.sdKind === 'highlight' ? 'highlight' : 'brush';
+    if (pathKind === 'highlight') {
+      setHighlightSettings((prev) => ({
+        ...prev,
+        ...(patch.color ? { color: patch.color } : {}),
+        ...(typeof patch.size === 'number' ? { size: patch.size } : {}),
+        ...(typeof patch.opacity === 'number' ? { opacity: patch.opacity } : {}),
+      }));
+    } else {
+      setBrushSettings((prev) => ({
+        ...prev,
+        ...(patch.color ? { color: patch.color } : {}),
+        ...(typeof patch.size === 'number' ? { size: patch.size } : {}),
+        ...(typeof patch.opacity === 'number' ? { opacity: patch.opacity } : {}),
+      }));
+    }
+
+    if (typeof patch.color === 'string') {
+      active.set('stroke', patch.color);
+    }
+    if (typeof patch.size === 'number') {
+      active.set('strokeWidth', Math.max(1, patch.size));
+    }
+    if (typeof patch.opacity === 'number') {
+      active.set('opacity', clamp(patch.opacity, 0.1, 1));
+    }
+    active.set('dirty', true);
+    active.setCoords();
+    canvas.requestRenderAll();
+    syncSelection();
+    commitSnapshot();
+  };
+
+  const handleClearBrushStrokes = () => {
+    const canvas = fabricRef.current;
+    if (!canvas) return;
+    const brushPaths = canvas
+      .getObjects()
+      .filter((o) => (o as ExtendedFabricObject).sdKind === 'brush');
+    if (brushPaths.length === 0) return;
+    brushPaths.forEach((p) => canvas.remove(p));
+    canvas.discardActiveObject();
+    canvas.requestRenderAll();
+    syncSelection();
+    commitSnapshot();
+  };
+
+  const handleSwitchToSelectMode = () => {
+    handleExitTextEdit();
+    setIsPanMode(false);
+    setActiveTool('select');
   };
 
   const handleUpdateShapeSettings = (patch: Partial<ShapeSettings>) => {
@@ -1368,12 +1895,13 @@ export function EditorWorkspace() {
           child.set({
             stroke: next.stroke,
             strokeWidth: Math.max(2, next.strokeWidth),
+            dirty: true,
           });
         } else {
-          child.set({ fill: next.stroke });
+          child.set({ fill: next.stroke, dirty: true });
         }
       });
-      active.set({ opacity: next.opacity, angle: next.angle });
+      active.set({ opacity: next.opacity, angle: next.angle, dirty: true });
     } else if (active instanceof Rect || active instanceof Circle || active instanceof Line) {
       if (active instanceof Rect || active instanceof Circle) {
         active.set({
@@ -1467,7 +1995,10 @@ export function EditorWorkspace() {
     if (!isCanvasAlive(canvas) || !meta) return;
     const epoch = canvasEpochRef.current;
     const width = mode === 'blur' ? blurSettings.defaultSize : pixelateSettings.defaultSize;
-    const height = 64;
+    const height =
+      mode === 'blur'
+        ? (blurSettings.defaultHeight ?? 56)
+        : (pixelateSettings.defaultHeight ?? 56);
     const region = clampCropRect(
       {
         left: Math.round(meta.currentWidth / 2 - width / 2),
@@ -1687,6 +2218,7 @@ export function EditorWorkspace() {
       });
       (overlayImg as ExtendedFabricObject).sdId = nextObjectId('img');
       (overlayImg as ExtendedFabricObject).sdKind = 'image';
+      applyTouchControlDefaults(overlayImg);
       canvas.add(overlayImg);
       canvas.setActiveObject(overlayImg);
       setActiveTool('select');
@@ -1745,6 +2277,13 @@ export function EditorWorkspace() {
     () => safetyRegionStatuses.filter((s) => !s.covered).length,
     [safetyRegionStatuses],
   );
+
+  const canvasObjectCount = useMemo(() => {
+    void canvasVersion;
+    const canvas = fabricRef.current;
+    if (!isCanvasAlive(canvas)) return 0;
+    return canvas.getObjects().filter((o) => !(o as ExtendedFabricObject).sdIsCropOverlay).length;
+  }, [canvasVersion]);
 
   const handleToggleSafetyMode = () => {
     if (!imageMetaRef.current) return;
@@ -1833,6 +2372,7 @@ export function EditorWorkspace() {
       });
       (solidRect as ExtendedFabricObject).sdId = nextObjectId('solid');
       (solidRect as ExtendedFabricObject).sdKind = 'rect';
+      applyTouchControlDefaults(solidRect);
       canvas.add(solidRect);
       canvas.discardActiveObject();
       canvas.requestRenderAll();
@@ -1969,7 +2509,9 @@ export function EditorWorkspace() {
       aria-label="Screenshot editing workspace"
       data-testid="editor-workspace"
       data-has-image={imageMeta ? 'true' : 'false'}
-      className="flex flex-col min-h-[560px] sm:min-h-[620px] h-[calc(100dvh-96px)] md:h-[calc(100dvh-110px)] overflow-hidden rounded-xl border border-slate-200 bg-slate-100 shadow-xs dark:border-slate-800 dark:bg-slate-900"
+      data-active-tool={activeTool}
+      data-object-count={canvasObjectCount}
+      className="sd-workspace-height flex flex-col min-h-[260px] sm:min-h-[340px] lg:min-h-[540px] overflow-hidden rounded-xl border border-slate-200 bg-slate-100 shadow-xs dark:border-slate-800 dark:bg-slate-900"
     >
       {/* Hidden File Inputs */}
       <input
@@ -2092,7 +2634,140 @@ export function EditorWorkspace() {
         />
 
         {/* Center Canvas Viewport Wrapper */}
-        <div className="relative flex min-h-0 min-w-0 flex-1">
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          {/* Contextual Tool Action Strip for Text & Brush Modes */}
+          {imageMeta &&
+            (activeTool === 'text' ||
+              activeTool === 'brush' ||
+              selectedInfo.kind === 'text' ||
+              selectedInfo.kind === 'path') && (
+              <div
+                data-testid="canvas-contextual-bar"
+                className="flex h-[40px] min-h-[40px] shrink-0 flex-nowrap items-center justify-between gap-2 overflow-x-auto border-b border-slate-200 bg-white/95 px-2.5 sm:px-3 text-[11px] dark:border-slate-800 dark:bg-slate-950/95"
+              >
+                {activeTool === 'text' || selectedInfo.kind === 'text' ? (
+                  <>
+                    <div className="flex min-w-0 items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                      <Type className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                      <span className="truncate font-medium">
+                        {isTextEditing
+                          ? 'Typing inside text box'
+                          : selectedInfo.kind === 'text'
+                            ? 'Text selected'
+                            : 'Tap canvas to add text'}
+                      </span>
+                      {selectedInfo.kind === 'text' && !isTextEditing && (
+                        <span className="hidden sm:inline whitespace-nowrap text-slate-400 dark:text-slate-500">
+                          · drag to move, corners to resize
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+                      {selectedInfo.kind === 'text' &&
+                        (isTextEditing ? (
+                          <button
+                            type="button"
+                            onClick={handleExitTextEdit}
+                            data-testid="done-typing-btn"
+                            className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                          >
+                            <Check className="h-3 w-3" />
+                            <span>Done Typing</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={handleEnterTextEdit}
+                            data-testid="edit-text-btn"
+                            className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1 font-semibold text-white hover:bg-blue-700 cursor-pointer"
+                          >
+                            <Type className="h-3 w-3" />
+                            <span>Edit Text</span>
+                          </button>
+                        ))}
+                      {activeTool !== 'select' && (
+                        <button
+                          type="button"
+                          onClick={handleSwitchToSelectMode}
+                          data-testid="switch-to-select-btn"
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                        >
+                          <MousePointer2 className="h-3 w-3" />
+                          <span className="hidden sm:inline">Select Mode</span>
+                          <span className="sm:hidden">Select</span>
+                        </button>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="hidden sm:flex min-w-0 items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                      <Pencil className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                      <span className="truncate font-medium">
+                        {activeTool === 'brush' && brushSettings.mode === 'draw'
+                          ? 'Brush Draw Mode'
+                          : 'Select Strokes'}
+                      </span>
+                    </div>
+                    <div className="flex w-full sm:w-auto shrink-0 flex-nowrap items-center justify-between sm:justify-end gap-1.5 whitespace-nowrap">
+                      {activeTool === 'brush' && (
+                        <div className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-900">
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateBrushSettings({ mode: 'draw' })}
+                            data-testid="brush-mode-draw-btn"
+                            className={`rounded px-2 py-0.5 font-semibold cursor-pointer ${
+                              brushSettings.mode === 'draw'
+                                ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-800 dark:text-blue-300'
+                                : 'text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            Draw
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateBrushSettings({ mode: 'select' })}
+                            data-testid="brush-mode-select-btn"
+                            className={`rounded px-2 py-0.5 font-semibold cursor-pointer ${
+                              brushSettings.mode === 'select'
+                                ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-800 dark:text-blue-300'
+                                : 'text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            Select Strokes
+                          </button>
+                        </div>
+                      )}
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => void handleUndo()}
+                          disabled={!canUndo(history)}
+                          data-testid="brush-quick-undo-btn"
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                        >
+                          <Undo2 className="h-3 w-3" />
+                          <span>Undo</span>
+                        </button>
+                        {activeTool !== 'select' && (
+                          <button
+                            type="button"
+                            onClick={handleSwitchToSelectMode}
+                            data-testid="switch-to-select-btn"
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                          >
+                            <MousePointer2 className="h-3 w-3" />
+                            <span className="hidden sm:inline">Select Mode</span>
+                            <span className="sm:hidden">Select</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
           <div
             ref={viewportRef}
             onPointerDown={handleViewportPointerDown}
@@ -2150,11 +2825,18 @@ export function EditorWorkspace() {
               type="button"
               onClick={() => setMobileInspectorOpen((prev) => !prev)}
               aria-label="Toggle properties panel"
+              aria-expanded={mobileInspectorOpen}
               data-testid="mobile-inspector-toggle"
               className="absolute bottom-3 right-3 z-20 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 shadow-md lg:hidden cursor-pointer dark:border-slate-700 dark:bg-slate-900 dark:text-white"
             >
               <SlidersHorizontal className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-              <span>{safetyModeActive ? 'Safety & Tools' : 'Settings'}</span>
+              <span>
+                {safetyModeActive
+                  ? 'Safety & Tools'
+                  : activeTool === 'select'
+                    ? 'Settings'
+                    : `Settings · ${activeTool.charAt(0).toUpperCase() + activeTool.slice(1)}`}
+              </span>
             </button>
           )}
         </div>
@@ -2162,13 +2844,15 @@ export function EditorWorkspace() {
         {/* Desktop Right Contextual Inspector */}
         <aside
           aria-label="Tool and object settings"
-          className="hidden lg:block w-72 xl:w-80 shrink-0 border-l border-slate-200 dark:border-slate-800"
+          className="hidden lg:flex lg:flex-col min-h-0 w-72 xl:w-80 shrink-0 overflow-hidden border-l border-slate-200 dark:border-slate-800"
         >
           <InspectorPanel
             hasImage={Boolean(imageMeta)}
             activeTool={activeTool}
             selectedInfo={selectedInfo}
             imageMeta={imageMeta}
+            isTextEditing={isTextEditing}
+            canUndo={canUndo(history)}
             textSettings={textSettings}
             shapeSettings={shapeSettings}
             brushSettings={brushSettings}
@@ -2181,8 +2865,14 @@ export function EditorWorkspace() {
             onDismissManualTextTip={() => setShowManualTextTip(false)}
             onUpdateTextSettings={(p, txt) => void handleUpdateTextSettings(p, txt)}
             onAddCenteredText={() => void handleAddCenteredText()}
+            onEnterTextEdit={handleEnterTextEdit}
+            onExitTextEdit={handleExitTextEdit}
+            onSwitchToSelectMode={handleSwitchToSelectMode}
             onUpdateShapeSettings={handleUpdateShapeSettings}
-            onUpdateBrushSettings={(p) => setBrushSettings((prev) => ({ ...prev, ...p }))}
+            onUpdateBrushSettings={handleUpdateBrushSettings}
+            onUpdatePathSettings={handleUpdatePathSettings}
+            onClearBrushStrokes={handleClearBrushStrokes}
+            onUndo={() => void handleUndo()}
             onUpdateHighlightSettings={(p) =>
               setHighlightSettings((prev) => ({ ...prev, ...p }))
             }
@@ -2222,66 +2912,112 @@ export function EditorWorkspace() {
           />
         </aside>
 
-        {/* Mobile/Tablet Collapsible Inspector Drawer */}
+        {/* Mobile Bottom Sheet / Tablet Side Slide-Over Inspector Drawer */}
         {mobileInspectorOpen && (
-          <div className="absolute inset-x-0 bottom-0 z-30 max-h-[68%] overflow-hidden rounded-t-2xl border-t border-slate-200 shadow-2xl lg:hidden dark:border-slate-800">
-            <InspectorPanel
-              hasImage={Boolean(imageMeta)}
-              activeTool={activeTool}
-              selectedInfo={selectedInfo}
-              imageMeta={imageMeta}
-              textSettings={textSettings}
-              shapeSettings={shapeSettings}
-              brushSettings={brushSettings}
-              highlightSettings={highlightSettings}
-              blurSettings={blurSettings}
-              pixelateSettings={pixelateSettings}
-              cropPreset={cropPreset}
-              cropRect={cropRect}
-              showManualTextTip={showManualTextTip}
-              onDismissManualTextTip={() => setShowManualTextTip(false)}
-              onUpdateTextSettings={(p, txt) => void handleUpdateTextSettings(p, txt)}
-              onAddCenteredText={() => void handleAddCenteredText()}
-              onUpdateShapeSettings={handleUpdateShapeSettings}
-              onUpdateBrushSettings={(p) => setBrushSettings((prev) => ({ ...prev, ...p }))}
-              onUpdateHighlightSettings={(p) =>
-                setHighlightSettings((prev) => ({ ...prev, ...p }))
-              }
-              onUpdateBlurSettings={(p) => void handleUpdateBlurSettings(p)}
-              onUpdatePixelateSettings={(p) => void handleUpdatePixelateSettings(p)}
-              onAddCenteredRedaction={(m) => void handleAddCenteredRedaction(m)}
-              onSelectCropPreset={(preset) => {
-                setCropPreset(preset);
-                spawnCropOverlay(preset);
-              }}
-              onApplyCrop={handleApplyCrop}
-              onCancelCrop={() => {
-                removeCropOverlay();
-                setActiveTool('select');
-              }}
-              onTransformImage={(m) => void handleTransformImage(m)}
-              onResizeImage={handleResizeImage}
-              onInsertImageClick={() => overlayFileInputRef.current?.click()}
-              onInsertSticker={(svg) => void handleInsertSticker(svg)}
-              onLayerAction={(act) => void handleLayerAction(act)}
-              onClearAllAnnotations={handleClearAllAnnotations}
-              safetyModeActive={safetyModeActive}
-              safetyRegionStatuses={safetyRegionStatuses}
-              safetyComparisonView={safetyComparisonView}
-              safetySplitPercent={safetySplitPercent}
-              onChangeSafetyComparisonView={setSafetyComparisonView}
-              onChangeSafetySplitPercent={setSafetySplitPercent}
-              onStartMarkSensitive={handleStartMarkSensitive}
-              onAddCenteredSensitiveRegion={handleAddCenteredSensitiveRegion}
-              onCoverSensitiveRegion={(id, m) => void handleCoverSensitiveRegion(id, m)}
-              onRemoveSensitiveRegion={handleRemoveSensitiveRegion}
-              onExitSafetyMode={() => {
-                setSafetyModeActive(false);
-                setSafetyComparisonView('edited');
-                if (activeTool === 'mark-sensitive') setActiveTool('select');
-              }}
-              onCloseMobile={() => setMobileInspectorOpen(false)}
+          <div
+            style={{
+              top: `${drawerMetrics.containerTopPx}px`,
+              height: `${drawerMetrics.availableHeight}px`,
+            }}
+            className={`fixed inset-x-0 z-40 flex lg:hidden ${
+              drawerMetrics.mode === 'tablet-drawer'
+                ? 'items-stretch justify-end'
+                : 'items-end justify-center'
+            }`}
+          >
+            <div
+              aria-hidden="true"
+              onClick={() => setMobileInspectorOpen(false)}
+              className="fixed inset-0 bg-slate-950/40 backdrop-blur-[1px]"
             />
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Tool settings drawer"
+              data-testid="mobile-inspector-drawer"
+              data-layout-mode={drawerMetrics.mode}
+              style={{
+                maxHeight: `${drawerMetrics.drawerMaxHeightPx}px`,
+              }}
+              className={`relative z-10 flex w-full flex-col overflow-hidden bg-white shadow-2xl dark:bg-slate-950 ${
+                drawerMetrics.mode === 'tablet-drawer'
+                  ? 'sd-tablet-drawer-height max-w-[400px] border-l border-slate-200 rounded-l-2xl dark:border-slate-800'
+                  : 'sd-sheet-fallback h-auto rounded-t-2xl border-t border-slate-200 dark:border-slate-800'
+              }`}
+            >
+              {drawerMetrics.mode === 'mobile-sheet' &&
+                !drawerMetrics.isKeyboardOpen &&
+                !drawerMetrics.isLandscapeMobile && (
+                  <div className="flex shrink-0 justify-center pt-2 pb-0.5" aria-hidden="true">
+                    <span className="h-1 w-10 rounded-full bg-slate-300 dark:bg-slate-700" />
+                  </div>
+                )}
+              <InspectorPanel
+                hasImage={Boolean(imageMeta)}
+                activeTool={activeTool}
+                selectedInfo={selectedInfo}
+                imageMeta={imageMeta}
+                isTextEditing={isTextEditing}
+                canUndo={canUndo(history)}
+                textSettings={textSettings}
+                shapeSettings={shapeSettings}
+                brushSettings={brushSettings}
+                highlightSettings={highlightSettings}
+                blurSettings={blurSettings}
+                pixelateSettings={pixelateSettings}
+                cropPreset={cropPreset}
+                cropRect={cropRect}
+                showManualTextTip={showManualTextTip}
+                onDismissManualTextTip={() => setShowManualTextTip(false)}
+                onUpdateTextSettings={(p, txt) => void handleUpdateTextSettings(p, txt)}
+                onAddCenteredText={() => void handleAddCenteredText()}
+                onEnterTextEdit={handleEnterTextEdit}
+                onExitTextEdit={handleExitTextEdit}
+                onSwitchToSelectMode={handleSwitchToSelectMode}
+                onUpdateShapeSettings={handleUpdateShapeSettings}
+                onUpdateBrushSettings={handleUpdateBrushSettings}
+                onUpdatePathSettings={handleUpdatePathSettings}
+                onClearBrushStrokes={handleClearBrushStrokes}
+                onUndo={() => void handleUndo()}
+                onUpdateHighlightSettings={(p) =>
+                  setHighlightSettings((prev) => ({ ...prev, ...p }))
+                }
+                onUpdateBlurSettings={(p) => void handleUpdateBlurSettings(p)}
+                onUpdatePixelateSettings={(p) => void handleUpdatePixelateSettings(p)}
+                onAddCenteredRedaction={(m) => void handleAddCenteredRedaction(m)}
+                onSelectCropPreset={(preset) => {
+                  setCropPreset(preset);
+                  spawnCropOverlay(preset);
+                }}
+                onApplyCrop={handleApplyCrop}
+                onCancelCrop={() => {
+                  removeCropOverlay();
+                  setActiveTool('select');
+                }}
+                onTransformImage={(m) => void handleTransformImage(m)}
+                onResizeImage={handleResizeImage}
+                onInsertImageClick={() => overlayFileInputRef.current?.click()}
+                onInsertSticker={(svg) => void handleInsertSticker(svg)}
+                onLayerAction={(act) => void handleLayerAction(act)}
+                onClearAllAnnotations={handleClearAllAnnotations}
+                safetyModeActive={safetyModeActive}
+                safetyRegionStatuses={safetyRegionStatuses}
+                safetyComparisonView={safetyComparisonView}
+                safetySplitPercent={safetySplitPercent}
+                onChangeSafetyComparisonView={setSafetyComparisonView}
+                onChangeSafetySplitPercent={setSafetySplitPercent}
+                onStartMarkSensitive={handleStartMarkSensitive}
+                onAddCenteredSensitiveRegion={handleAddCenteredSensitiveRegion}
+                onCoverSensitiveRegion={(id, m) => void handleCoverSensitiveRegion(id, m)}
+                onRemoveSensitiveRegion={handleRemoveSensitiveRegion}
+                onExitSafetyMode={() => {
+                  setSafetyModeActive(false);
+                  setSafetyComparisonView('edited');
+                  if (activeTool === 'mark-sensitive') setActiveTool('select');
+                }}
+                onCloseMobile={() => setMobileInspectorOpen(false)}
+              />
+            </div>
           </div>
         )}
       </div>

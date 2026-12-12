@@ -52,3 +52,58 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+.sd-workspace-height {
+  height: calc(100vh - 76px);
+  height: calc(100dvh - 76px);
+}
+
+@media (min-width: 640px) {
+  .sd-workspace-height {
+    height: calc(100vh - 92px);
+    height: calc(100dvh - 92px);
+  }
+}
+
+@media (min-width: 768px) {
+  .sd-workspace-height {
+    height: calc(100vh - 104px);
+    height: calc(100dvh - 104px);
+  }
+}
+
+.sd-sheet-fallback {
+  max-height: calc(100vh - 20px);
+  max-height: calc(100dvh - env(safe-area-inset-top, 0px) - 20px);
+}
+
+.sd-tablet-drawer-height {
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100vh;
+  max-height: 100dvh;
+}
+
+.sd-scroll-area {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.45) transparent;
+  -webkit-overflow-scrolling: touch;
+}
+
+.sd-scroll-area::-webkit-scrollbar {
+  width: 6px;
+}
+
+.sd-scroll-area::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.sd-scroll-area::-webkit-scrollbar-thumb {
+  background-color: rgba(100, 116, 139, 0.35);
+  border-radius: 9999px;
+}
+
+.sd-slider {
+  touch-action: pan-x;
+}
+

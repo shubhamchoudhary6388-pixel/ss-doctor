@@ -91,7 +91,7 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
       {mobileMenuOpen && (
         <nav
           aria-label="Mobile navigation"
-          className="border-t border-slate-200 bg-white px-4 py-3 md:hidden dark:border-slate-800 dark:bg-slate-950"
+          className="max-h-[calc(100vh-64px)] max-h-[calc(100dvh-64px)] overflow-y-auto overscroll-contain border-t border-slate-200 bg-white px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:hidden dark:border-slate-800 dark:bg-slate-950"
         >
           <div className="flex flex-col gap-1">
             {NAV_LINKS.map((item) => {
