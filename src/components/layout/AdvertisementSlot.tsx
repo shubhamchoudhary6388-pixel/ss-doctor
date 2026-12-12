@@ -64,15 +64,16 @@ export function AdvertisementSlot({
       return null;
     }
 
-    const heightClass = format === 'rectangle' ? 'min-h-[250px]' : 'min-h-[90px]';
+    const heightClass =
+      format === 'rectangle' ? 'min-h-[200px] sm:min-h-[250px]' : 'min-h-[54px] sm:min-h-[76px]';
 
     return (
       <aside
         aria-label={`Reserved advertisement placement (${placement})`}
-        className={`mx-auto w-full max-w-5xl px-4 sm:px-6 lg:px-8 ${className}`}
+        className={`mx-auto w-full max-w-5xl px-2 sm:px-6 lg:px-8 ${className}`}
       >
         <div
-          className={`flex ${heightClass} w-full flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-100/70 px-4 py-3 text-center dark:border-slate-800 dark:bg-slate-900/50`}
+          className={`flex ${heightClass} w-full flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-100/70 px-3 py-2 text-center dark:border-slate-800 dark:bg-slate-900/50`}
         >
           <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
             Advertisement Slot ({placement})

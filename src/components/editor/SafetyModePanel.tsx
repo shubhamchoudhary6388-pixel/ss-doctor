@@ -203,7 +203,7 @@ export function SafetyModePanel({
               max={95}
               value={splitPercent}
               onChange={(e) => onChangeSplitPercent(Number(e.target.value))}
-              className="mt-1 w-full accent-blue-600"
+              className="sd-slider mt-1 h-8 sm:h-7 w-full cursor-pointer accent-blue-600"
             />
           </div>
         )}
@@ -276,11 +276,11 @@ export function SafetyModePanel({
                 </div>
 
                 {!covered && (
-                  <div className="mt-2 grid grid-cols-3 gap-1">
+                  <div className="mt-2 grid grid-cols-3 gap-1.5">
                     <button
                       type="button"
                       onClick={() => onCoverRegion(region.id, 'blur')}
-                      className="inline-flex items-center justify-center gap-1 rounded border border-slate-200 bg-white py-1 text-[10px] font-semibold text-slate-800 hover:bg-blue-50 hover:text-blue-700 cursor-pointer dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                      className="inline-flex items-center justify-center gap-1 rounded border border-slate-200 bg-white py-1.5 text-[11px] font-semibold text-slate-800 hover:bg-blue-50 hover:text-blue-700 cursor-pointer dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                     >
                       <Droplets className="h-3 w-3" />
                       <span>Blur</span>
@@ -288,7 +288,7 @@ export function SafetyModePanel({
                     <button
                       type="button"
                       onClick={() => onCoverRegion(region.id, 'pixelate')}
-                      className="inline-flex items-center justify-center gap-1 rounded border border-slate-200 bg-white py-1 text-[10px] font-semibold text-slate-800 hover:bg-blue-50 hover:text-blue-700 cursor-pointer dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                      className="inline-flex items-center justify-center gap-1 rounded border border-slate-200 bg-white py-1.5 text-[11px] font-semibold text-slate-800 hover:bg-blue-50 hover:text-blue-700 cursor-pointer dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                     >
                       <Grid2x2 className="h-3 w-3" />
                       <span>Pixelate</span>
@@ -296,7 +296,7 @@ export function SafetyModePanel({
                     <button
                       type="button"
                       onClick={() => onCoverRegion(region.id, 'solid')}
-                      className="inline-flex items-center justify-center gap-1 rounded border border-slate-200 bg-white py-1 text-[10px] font-semibold text-slate-800 hover:bg-blue-50 hover:text-blue-700 cursor-pointer dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                      className="inline-flex items-center justify-center gap-1 rounded border border-slate-200 bg-white py-1.5 text-[11px] font-semibold text-slate-800 hover:bg-blue-50 hover:text-blue-700 cursor-pointer dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                     >
                       <Square className="h-3 w-3" />
                       <span>Solid</span>

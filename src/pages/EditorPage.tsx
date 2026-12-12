@@ -5,9 +5,9 @@ import { SITE_CONFIG } from '../config/site';
 
 export function EditorPage() {
   return (
-    <div className="mx-auto max-w-[1600px] px-2 py-4 sm:px-4 lg:px-6">
+    <div className="mx-auto max-w-[1600px] px-1.5 py-2 sm:px-4 sm:py-4 lg:px-6">
       {/* Reserved AdSense Placement Outside Main Editing Workspace */}
-      <AdvertisementSlot placement="editor-top" className="mb-4" />
+      <AdvertisementSlot placement="editor-top" className="mb-2 sm:mb-4" />
 
       <EditorWorkspace />
 

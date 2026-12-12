@@ -74,6 +74,8 @@ export interface BrushSettings {
   color: string;
   size: number;
   opacity: number;
+  smoothing: number;
+  mode: 'draw' | 'select';
 }
 
 export interface HighlightSettings {
@@ -85,11 +87,13 @@ export interface HighlightSettings {
 export interface BlurSettings {
   intensity: number;
   defaultSize: number;
+  defaultHeight?: number;
 }
 
 export interface PixelateSettings {
   blockSize: number;
   defaultSize: number;
+  defaultHeight?: number;
 }
 
 export type CropPresetId = 'free' | '16:9' | '4:3' | '1:1' | '9:16';
@@ -131,12 +135,21 @@ export type SelectedObjectKind =
   | 'group'
   | 'multiple';
 
+export interface PathSettings {
+  color: string;
+  size: number;
+  opacity: number;
+  kind: 'brush' | 'highlight';
+}
+
 export interface SelectedObjectInfo {
   kind: SelectedObjectKind;
+  shapeType?: 'rect' | 'circle' | 'line' | 'arrow';
   id?: string;
   text?: string;
   textSettings?: TextSettings;
   shapeSettings?: ShapeSettings;
+  pathSettings?: PathSettings;
   blurIntensity?: number;
   pixelBlockSize?: number;
   opacity: number;

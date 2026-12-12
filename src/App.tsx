@@ -1,5 +1,4 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
-import { OpenChatSection } from './components/chat/OpenChatSection';
 import { Footer } from './components/layout/Footer';
 import { Header } from './components/layout/Header';
 import { ThemeProvider } from './components/layout/ThemeContext';
@@ -99,7 +98,6 @@ export default function App() {
           </Suspense>
         </main>
 
-        <OpenChatSection />
         <Footer onNavigate={navigate} />
       </div>
     </ThemeProvider>

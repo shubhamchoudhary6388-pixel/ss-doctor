@@ -167,14 +167,14 @@ export function EditorTopBar({
       <div
         role="toolbar"
         aria-label="Editor actions"
-        className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 sm:px-4"
+        className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2 py-1.5 sm:px-4 sm:py-2"
       >
         {/* Left group: Upload & Clear + Undo / Redo */}
         <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
           <button
             type="button"
             onClick={onUploadClick}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 sm:px-3 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100 cursor-pointer whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+            className="inline-flex h-8 sm:h-9 items-center gap-1 sm:gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 sm:px-3 text-[11px] sm:text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100 cursor-pointer whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
           >
             <Upload className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
             <span className="hidden sm:inline">{hasImage ? 'Replace Image' : 'Upload Image'}</span>
@@ -187,14 +187,14 @@ export function EditorTopBar({
               onClick={onClearImage}
               aria-label="Remove uploaded image"
               title="Clear uploaded image"
-              className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 px-2 sm:px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-red-50 hover:text-red-600 cursor-pointer whitespace-nowrap shrink-0 dark:border-slate-800 dark:text-slate-400 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+              className="inline-flex h-8 sm:h-9 items-center gap-1 rounded-lg border border-slate-200 px-2 sm:px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-red-50 hover:text-red-600 cursor-pointer whitespace-nowrap shrink-0 dark:border-slate-800 dark:text-slate-400 dark:hover:bg-red-950/40 dark:hover:text-red-400"
             >
               <Trash2 className="h-3.5 w-3.5" />
               <span className="hidden 2xl:inline">Clear</span>
             </button>
           )}
 
-          <div className="mx-0.5 h-5 w-px bg-slate-200 dark:bg-slate-800" aria-hidden="true" />
+          <div className="mx-0.5 h-4 sm:h-5 w-px bg-slate-200 dark:bg-slate-800" aria-hidden="true" />
 
           <button
             type="button"
@@ -202,7 +202,7 @@ export function EditorTopBar({
             disabled={!canUndo}
             aria-label="Undo (Ctrl+Z)"
             title="Undo (Ctrl+Z)"
-            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-transparent text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-35 disabled:pointer-events-none cursor-pointer shrink-0 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="inline-flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-transparent text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-35 disabled:pointer-events-none cursor-pointer shrink-0 dark:text-slate-200 dark:hover:bg-slate-800"
           >
             <Undo2 className="h-4 w-4" />
           </button>
@@ -213,7 +213,7 @@ export function EditorTopBar({
             disabled={!canRedo}
             aria-label="Redo (Ctrl+Shift+Z)"
             title="Redo (Ctrl+Shift+Z)"
-            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-transparent text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-35 disabled:pointer-events-none cursor-pointer shrink-0 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="inline-flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-transparent text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-35 disabled:pointer-events-none cursor-pointer shrink-0 dark:text-slate-200 dark:hover:bg-slate-800"
           >
             <Redo2 className="h-4 w-4" />
           </button>
@@ -223,7 +223,7 @@ export function EditorTopBar({
         <div className="hidden xl:flex items-center">{zoomControlsCluster(false)}</div>
 
         {/* Right group: Redaction Safety, Reset, Theme, Shortcuts, Download */}
-        <div className="flex items-center gap-1.5 sm:gap-2 ml-auto shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2 ml-auto shrink-0">
           {hasImage && (
             <button
               type="button"
@@ -231,7 +231,7 @@ export function EditorTopBar({
               aria-pressed={safetyModeActive}
               aria-label="Redaction Safety Mode"
               title="Check marked sensitive regions before downloading"
-              className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`inline-flex h-8 sm:h-9 items-center gap-1 sm:gap-1.5 rounded-lg border px-2 sm:px-2.5 text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 safetyModeActive
                   ? 'border-amber-500 bg-amber-500 text-white hover:bg-amber-600'
                   : uncoveredSensitiveCount > 0
@@ -280,7 +280,7 @@ export function EditorTopBar({
             onClick={toggleTheme}
             aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}
             title={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}
-            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 cursor-pointer shrink-0 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-800"
+            className="inline-flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 cursor-pointer shrink-0 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-800"
           >
             {theme === 'light' ? (
               <Moon className="h-4 w-4" />
@@ -303,7 +303,7 @@ export function EditorTopBar({
             type="button"
             onClick={onOpenExport}
             data-testid="download-trigger-btn"
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3 sm:px-4 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex h-8 sm:h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-2.5 sm:px-4 text-[11px] sm:text-xs font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 cursor-pointer whitespace-nowrap shrink-0"
           >
             <Download className="h-3.5 w-3.5 shrink-0" />
             <span>Download</span>
